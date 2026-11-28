@@ -30,6 +30,7 @@
   function kick() { var p = v.play(); if (p && p.catch) p.catch(function () { }); }
   v.addEventListener('canplay', kick);
   setInterval(function () { // no progress for ~30 s → reload (page copy comes from sw.js when offline)
+    if (!how) return; // still downloading the first copy: don't reload mid-download
     if (v.currentTime === last) { kick(); if (++still >= 15) location.reload(); } else { still = 0; last = v.currentTime; }
   }, 2000);
 
