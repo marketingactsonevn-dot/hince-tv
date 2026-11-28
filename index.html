@@ -21,41 +21,72 @@
 <div id="st"></div>
 <script>
 (function () {
-  var U = 'https://marketingactsonevn-dot.github.io/hince-led-game/assets/video/standby_tv.mp4', VC = 'hince-tv-video-v1';
-  var v = document.getElementById('v'), st = document.getElementById('st'), last = -1, still = 0, mode = 0, saved = 'checking', hideT = 0;
-  // mode 0 = U (sw.js answers from the stored copy), 1 = straight from the network
+  // 28/11: webOS's media pipeline fetches a <video src> URL itself, past sw.js and blob: → black screen offline.
+  // So the page reads the stored fragmented MP4 (tv_frag.mp4) from the Cache API and feeds the bytes to MediaSource,
+  // appending the file again and again with a growing timestampOffset (endless seamless loop, old data removed).
+  var U = 'https://marketingactsonevn-dot.github.io/hince-led-game/assets/video/standby_tv.mp4';
+  var F = new URL('tv_frag.mp4', location.href).href, VC = 'hince-tv-video-v2', TYPE = 'video/mp4; codecs="avc1.640028"';
+  var v = document.getElementById('v'), st = document.getElementById('st'), last = -1, still = 0, saved = 'checking', hideT = 0, how = '';
   function kick() { var p = v.play(); if (p && p.catch) p.catch(function () { }); }
-  function setSrc() { v.src = mode ? U + '?net=1&r=' + Date.now() : U; v.load(); kick(); }
-  function swap() { mode = 1 - mode; setSrc(); } // stuck or error: try the other way (webOS media pipeline is picky)
   v.addEventListener('canplay', kick);
-  v.addEventListener('ended', function () { v.currentTime = 0; kick(); }); // loop fallback
-  v.addEventListener('error', function () { setTimeout(swap, 3000); });
-  setInterval(function () { // no progress for ~10 s → swap
-    if (v.currentTime === last) { if (++still >= 5) { still = 0; swap(); } } else { still = 0; last = v.currentTime; }
+  setInterval(function () { // no progress for ~30 s → reload (page copy comes from sw.js when offline)
+    if (v.currentTime === last) { kick(); if (++still >= 15) location.reload(); } else { still = 0; last = v.currentTime; }
   }, 2000);
-  setSrc();
+
+  function bytes() { // stored copy, else download once and store it
+    if (!('caches' in window)) { saved = 'no'; return fetch(F).then(function (r) { return r.arrayBuffer(); }); }
+    caches.delete('hince-tv-video-v1'); // old 25 MB copy (direct-URL version) no longer used
+    return caches.open(VC).then(function (c) {
+      return c.match(F).then(function (hit) {
+        if (hit) { saved = 'yes'; return hit.arrayBuffer(); }
+        saved = 'saving';
+        return fetch(F, { cache: 'reload' }).then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return c.put(F, r.clone()).then(function () { saved = 'yes'; return r.arrayBuffer(); },
+            function () { saved = 'no'; return r.arrayBuffer(); });
+        });
+      });
+    });
+  }
+
+  function mse(buf) {
+    var ms = new MediaSource(), sb, loopN = 0, pos = 0, D = 0, S0 = -1, CH = 1 << 20;
+    v.src = URL.createObjectURL(ms);
+    ms.addEventListener('sourceopen', function () {
+      sb = ms.addSourceBuffer(TYPE); sb.mode = 'segments';
+      sb.addEventListener('updateend', pump);
+      pump();
+    });
+    function pump() {
+      if (sb.updating) return;
+      var b = sb.buffered, end = b.length ? b.end(b.length - 1) : 0, t = v.currentTime;
+      if (S0 < 0 && b.length) S0 = b.start(0); // first frame is not at 0 (composition offset ≈ 0.067 s)
+      if (b.length && t - b.start(0) > 20) { sb.remove(0, t - 8); return; } // keep memory small
+      if (end - t > 40) { setTimeout(pump, 1000); return; } // enough ahead
+      if (pos >= buf.byteLength) { // file done → next loop starts right where this one ended
+        if (!D) D = end - S0; loopN++; pos = 0; sb.timestampOffset = D * loopN; // no gap at the join
+      }
+      try { sb.appendBuffer(buf.slice(pos, pos + CH)); pos += CH; }
+      catch (e) { setTimeout(pump, 1000); } // QuotaExceeded: wait for playback, removal frees space
+    }
+    how = 'MSE';
+  }
+
+  function direct() { v.src = U; v.loop = true; v.load(); kick(); how = 'URL'; } // old way: needs network on webOS
+
+  var ok = window.MediaSource && MediaSource.isTypeSupported && MediaSource.isTypeSupported(TYPE);
+  bytes().then(function (buf) { if (ok) mse(buf); else direct(); }, function () { saved = 'no'; direct(); });
+  v.addEventListener('error', function () { if (how === 'MSE') setTimeout(direct, 2000); });
 
   function status() {
-    var off = saved === 'yes' && navigator.serviceWorker && navigator.serviceWorker.controller;
-    st.textContent = off ? 'Đã lưu offline ✓\nMất mạng video vẫn chạy' :
+    var off = saved === 'yes' && how === 'MSE' && navigator.serviceWorker && navigator.serviceWorker.controller;
+    st.textContent = (off ? 'Đã lưu offline ✓\nMất mạng video vẫn chạy' :
       saved === 'saving' ? 'Đang lưu video để chạy offline…\nGiữ mạng thêm 1–2 phút' :
       saved === 'yes' ? 'Đã lưu video ✓\nTải lại trang 1 lần (có mạng) để chạy offline' :
-      'Chưa lưu được video offline\nCần có mạng rồi tải lại trang';
+      'Chưa lưu được video offline\nCần có mạng rồi tải lại trang') + '\n[' + (how || '…') + ' v3]';
     st.className = 'on'; clearTimeout(hideT); hideT = setTimeout(function () { st.className = ''; }, 5000);
   }
   document.addEventListener('pointerdown', status);
-
-  // store the video once so sw.js can play it without network
-  if ('caches' in window) caches.open(VC).then(function (c) {
-    return c.match(U).then(function (hit) {
-      if (hit) { saved = 'yes'; return; }
-      saved = 'saving';
-      return fetch(U + '?net=1', { cache: 'reload' }).then(function (r) {
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        return c.put(U, r).then(function () { saved = 'yes'; });
-      });
-    });
-  }).catch(function () { saved = 'no'; }); else saved = 'no';
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () { });
   setTimeout(status, 1500); // show the status once at start
 })();
