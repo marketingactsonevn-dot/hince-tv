@@ -34,18 +34,29 @@
     if (v.currentTime === last) { kick(); if (++still >= 15) location.reload(); } else { still = 0; last = v.currentTime; }
   }, 2000);
 
+  // 28/11 on the TV: storing the 25 MB copy failed (storage full). So: free this origin's other caches first
+  // (old 25 MB copy, game files from when the TV ran the game), then store the full file, else a 9.6 MB 1 Mbps copy.
+  var FS = new URL('tv_frag_small.mp4', location.href).href, why = '', est = '';
+  function get(u) { return fetch(u, { cache: 'reload' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.arrayBuffer(); }); }
+  function store(c, u) {
+    return get(u).then(function (buf) {
+      return c.put(u, new Response(buf, { headers: { 'Content-Type': 'video/mp4' } })).then(function () { saved = 'yes'; return buf; });
+    });
+  }
   function bytes() { // stored copy, else download once and store it
-    if (!('caches' in window)) { saved = 'no'; return fetch(F).then(function (r) { return r.arrayBuffer(); }); }
-    caches.delete('hince-tv-video-v1'); // old 25 MB copy (direct-URL version) no longer used
-    return caches.open(VC).then(function (c) {
-      return c.match(F).then(function (hit) {
+    if (!('caches' in window)) { saved = 'no'; why = 'no Cache API'; return get(F); }
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () { });
+    return caches.keys().then(function (ks) {
+      return Promise.all(ks.filter(function (k) { return k !== VC && k !== 'hince-tv-page-v1'; })
+        .map(function (k) { return caches.delete(k); }));
+    }).then(function () { return caches.open(VC); }).then(function (c) {
+      return c.match(F).then(function (h) { return h || c.match(FS); }).then(function (hit) {
         if (hit) { saved = 'yes'; return hit.arrayBuffer(); }
         saved = 'saving';
-        return fetch(F, { cache: 'reload' }).then(function (r) {
-          if (!r.ok) throw new Error('HTTP ' + r.status);
-          return c.put(F, r.clone()).then(function () { saved = 'yes'; return r.arrayBuffer(); },
-            function () { saved = 'no'; return r.arrayBuffer(); });
-        });
+        return store(c, F).catch(function (e) {
+          why = 'full: ' + (e && e.name || e);
+          return c.delete(F).then(function () { return store(c, FS); });
+        }).catch(function (e) { saved = 'no'; why += ' / small: ' + (e && e.name || e); return get(F); });
       });
     });
   }
@@ -84,7 +95,9 @@
     st.textContent = (off ? 'Đã lưu offline ✓\nMất mạng video vẫn chạy' :
       saved === 'saving' ? 'Đang lưu video để chạy offline…\nGiữ mạng thêm 1–2 phút' :
       saved === 'yes' ? 'Đã lưu video ✓\nTải lại trang 1 lần (có mạng) để chạy offline' :
-      'Chưa lưu được video offline\nCần có mạng rồi tải lại trang') + '\n[' + (how || '…') + ' v3]';
+      'Chưa lưu được video offline\nCần có mạng rồi tải lại trang') + '\n[' + (how || '…') + ' v4' + (why ? ' · ' + why : '') + (est ? ' · ' + est : '') + ']';
+    if (navigator.storage && navigator.storage.estimate) navigator.storage.estimate().then(function (e) {
+      est = Math.round(e.usage / 1e6) + '/' + Math.round(e.quota / 1e6) + ' MB'; }).catch(function () { });
     st.className = 'on'; clearTimeout(hideT); hideT = setTimeout(function () { st.className = ''; }, 5000);
   }
   document.addEventListener('pointerdown', status);
